@@ -47,3 +47,16 @@ date: 2026-11-09
   2. `await ai.models.generateContentStream(...)` 호출과 첫 `iterator.next()`를 하나의 `withTimeout`으로 묶고, 시도별 `attemptController.signal`을 `config.abortSignal`에 전달해 타임아웃 시 하부 `fetch()`를 즉시 강제 종료한 뒤 다음 폴백 모델로 전환했다(성공 모델은 `lastWorkingGeminiModel`로 캐싱).
   3. `budgetTimedOut` 플래그로 전체 시간 초과와 사용자 취소를 분리하고, 시각 요소(필기 획·이미지)가 있을 때만 경량 스냅샷(`scale: 0.5, quality: 0.65`)을 전송하도록 최적화했다.
 
+---
+
+### [추가 사례] 2026-11-30 (교육공학 / 공통)
+- **변형 상황**: 긴 슬라이드 디자인 JSON을 스트리밍으로 수신할 때 `signal is aborted without reason` 에러가 반환되며 디자인이 적용되지 않았다.
+- **원인**:
+  1. `GoogleGenAI` 및 `generateContentStream()`의 `httpOptions.timeout`은 첫 청크 대기 시간이 아니라 **전체 HTTP 요청·스트림 완료까지의 총 시간**에 적용된다. 여기에 `FIRST_CHUNK_TIMEOUT_MS`(9초)를 전달한 탓에 응답이 9초를 넘기는 순간 SDK 내부에서 스트림을 강제 중단했다.
+  2. `classifyError()`가 부모 `signal.aborted` 여부를 확인하지 않고 모든 `AbortError`를 `'cancelled'`(사용자 취소)로 분류해 재시도·폴백 없이 즉시 실패했다.
+- **해결**:
+  1. `httpOptions.timeout`에는 `TOTAL_REQUEST_BUDGET_MS`(90초)를 전달하고, 첫 청크(`15초`)·청크 간(`15초`) 타임아웃은 `openAndProbeGeminiStream` / `iterator.next()`의 `withTimeout` 래퍼에서만 제어하도록 분리했다.
+  2. `classifyError(err, signal.aborted)`에서 실제 사용자 취소(`signal.aborted === true`)일 때만 `'cancelled'`를 반환하고, 내부/SDK `AbortError`는 `'retryable'`로 분류해 재시도·폴백이 정상 동작하게 했다.
+  3. 구조화 JSON 디자인 모드 출력 토큰 상한을 `8192`로 상향해 긴 응답의 `MAX_TOKENS` 절단을 방지했다.
+
+
